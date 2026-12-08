@@ -1,0 +1,48 @@
+# Optional deployment: run meowgate in Docker with host networking.
+#
+# With network_mode: host, the container's 127.0.0.1 IS the host's 127.0.0.1,
+# so it can reach panels bound to 127.0.0.1 on the host. If nginx also runs on
+# the host (the recommended setup), nginx can proxy to 127.0.0.1:8099 without
+# opening any firewall port.
+#
+# The config file must be readable by UID/GID 10001 inside the image. Either:
+#   sudo chown 10001:10001 /etc/meowgate/meowgate.json
+# or change `user:` below to a UID/GID that can read the mounted file.
+#
+# The mount below is read-only, so the 1.2+ web console cannot write the config
+# ("＋ 添加面板" is greyed out with an explanation). Add/remove panels with the
+# CLI on the host, or mount the file read-write and grant UID 10001 write access
+# to /etc/meowgate if you want the web console to manage panels.
+#
+# If nginx runs in ANOTHER container instead of on the host, host networking is
+# not enough for 127.0.0.1: use host-gateway (172.17.0.1) and make meowgate
+# listen on 172.17.0.1:8099 or 0.0.0.0:8099, restricted by firewall. That setup
+# is not the default supported topology.
+
+services:
+  meowgate:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+    image: meowgate:local
+    container_name: meowgate
+    network_mode: host
+    restart: unless-stopped
+    user: "10001:10001"
+    read_only: true
+    tmpfs:
+      - /tmp:size=8m,mode=1777
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    volumes:
+      - /etc/meowgate/meowgate.json:/etc/meowgate/meowgate.json:ro
+    # `targets add/remove` must run on the host (the config is mounted read-only);
+    # hot reload: `docker compose exec meowgate meowgate reload -config ...`
+    # or `docker kill -s HUP meowgate`. The pid file cannot be written inside the
+    # read-only container: that is only a warning, reload falls back to /proc scan.
+    # No `ports:` mapping: network_mode: host ignores it.
+    # meowgate listens on 127.0.0.1:8099 by default; nginx on the host reaches it.
+    # To use a different config file:
+    # command: ["serve", "-config", "/etc/meowgate/meowgate.json"]

@@ -1,0 +1,35 @@
+# Local configuration and its backups (contain password hash + TOTP secret)
+meowgate.json
+meowgate.local.json
+*.bak
+*.pid
+
+# Runtime leftovers from tests / smoke scripts
+.testtmp/
+.runshim/
+*.log
+
+# Python
+__pycache__/
+*.py[cod]
+*.pyo
+.pytest_cache/
+.coverage
+htmlcov/
+.venv/
+venv/
+
+# Build output
+dist/
+
+# Secrets that must never be committed
+cloudflare.ini
+.secrets/
+
+# Editors / OS
+.idea/
+.vscode/
+*.swp
+*~
+.DS_Store
+Thumbs.db

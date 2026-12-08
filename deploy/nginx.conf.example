@@ -1,0 +1,172 @@
+# meowgate nginx example: TWO-LEVEL subdomains on a grey-cloud (DNS only) zone.
+#
+# Final topology:
+#   DNS:       gw.example.com       A/AAAA -> origin
+#              *.gw.example.com    A/AAAA -> origin   (DNS only / grey cloud)
+#   TLS:       Let's Encrypt wildcard cert at the origin nginx
+#              SAN: gw.example.com + *.gw.example.com
+#   nginx:     host, terminates TLS, proxies to 127.0.0.1:8099
+#   Browser:   https://gw.example.com              -> dashboard
+#              https://portainer.gw.example.com    -> target "portainer"
+#
+# Because the records are grey cloud, Cloudflare Universal SSL is not involved:
+# the two-level wildcard cert is issued by Let's Encrypt via DNS-01. There is
+# no Cloudflare proxy in front, so ngx_http_realip_module and CF IP ranges are
+# NOT needed. nginx sees the real client IP directly and forwards it.
+#
+# Install as /etc/nginx/conf.d/meowgate.conf (included in the http{} block).
+# NOTE: if an existing config already declares default_server on 80/443, do
+# not duplicate it; merge the catch-all 444 blocks into your existing default
+# server instead, otherwise `nginx -t` reports a duplicate default_server.
+
+map $http_upgrade $connection_upgrade {
+    default upgrade;
+    ''      close;
+}
+
+# ---------------------------------------------------------------------------
+# HTTP :80
+# ---------------------------------------------------------------------------
+
+# Catch unknown Host headers (including direct-to-IP scans). 444 closes the
+# connection without a response. Keep this as a default_server on the public IP.
+server {
+    listen 80 default_server;
+    listen [::]:80 default_server;
+    server_name _;
+    return 444;
+}
+
+server {
+    listen 80;
+    listen [::]:80;
+    server_name gw.example.com *.gw.example.com;
+    return 301 https://$host$request_uri;
+}
+
+# ---------------------------------------------------------------------------
+# HTTPS :443 — dashboard + all one-level targets under *.gw.example.com
+# ---------------------------------------------------------------------------
+server {
+    listen 443 ssl http2;
+    listen [::]:443 ssl http2;
+
+    server_name gw.example.com *.gw.example.com;
+
+    # Let's Encrypt certificate. The cert name below is the first -d value.
+    # It MUST include BOTH gw.example.com and *.gw.example.com (see README).
+    ssl_certificate     /etc/letsencrypt/live/gw.example.com/fullchain.pem;
+    ssl_certificate_key /etc/letsencrypt/live/gw.example.com/privkey.pem;
+    ssl_protocols TLSv1.2 TLSv1.3;
+    ssl_session_cache shared:MEOWGATE_SSL:10m;
+    ssl_session_timeout 1d;
+
+    # Uploads: meowgate buffers request bodies in memory, so keep its configured
+    # max_body_bytes in mind. Cloudflare is not proxying, so this nginx value is
+    # the effective public limit.
+    client_max_body_size 2g;
+
+    # --- Proxy defaults (inherited by location /) --------------------------
+    proxy_http_version 1.1;
+    # Keep the original Host: meowgate uses it for subdomain routing.
+    proxy_set_header Host $host;
+    proxy_set_header X-Real-IP $remote_addr;
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    proxy_set_header X-Forwarded-Proto $scheme;
+    proxy_set_header X-Forwarded-Host $host;
+    # WebSocket
+    proxy_set_header Upgrade $http_upgrade;
+    proxy_set_header Connection $connection_upgrade;
+    # SSE / long-lived connections must not be buffered.
+    proxy_buffering off;
+    proxy_request_buffering off;
+    proxy_read_timeout 3600s;
+    proxy_send_timeout 3600s;
+    proxy_connect_timeout 5s;
+    proxy_cache_bypass $http_upgrade;
+
+    # Unauthenticated liveness probe. Keep this exact location before `/`.
+    location = /__healthz {
+        proxy_pass http://127.0.0.1:8099;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header Connection "";
+        access_log off;
+    }
+
+    location / {
+        proxy_pass http://127.0.0.1:8099;
+    }
+}
+
+# Catch-all TLS server for unknown Hosts. nginx allows only one default_server
+# per listen address; the main HTTPS block above is intentionally not default.
+server {
+    listen 443 ssl http2 default_server;
+    listen [::]:443 ssl http2 default_server;
+    server_name _;
+    ssl_certificate     /etc/letsencrypt/live/gw.example.com/fullchain.pem;
+    ssl_certificate_key /etc/letsencrypt/live/gw.example.com/privkey.pem;
+    ssl_protocols TLSv1.2 TLSv1.3;
+    return 444;
+}
+
+# ---------------------------------------------------------------------------
+# Alternative: single host + path mode (/__p/<target>/) without wildcard DNS.
+# Use this ONLY if you do not want *.gw.example.com. Set meowgate:
+#   base_domain = "gw.example.com"
+#   public_url  = "https://gw.example.com"
+#   cookie_domain = ".gw.example.com" (or "" for host-only)
+# and reach targets at https://gw.example.com/__p/portainer/.
+#
+# To use it, comment out the main HTTPS server above (otherwise gw.example.com
+# is declared in two server blocks) and uncomment this block. Keep the same
+# `/__healthz` and WebSocket/SSE settings.
+#
+# server {
+#     listen 443 ssl http2;
+#     listen [::]:443 ssl http2;
+#     server_name gw.example.com;
+#     ssl_certificate     /etc/letsencrypt/live/gw.example.com/fullchain.pem;
+#     ssl_certificate_key /etc/letsencrypt/live/gw.example.com/privkey.pem;
+#     ssl_protocols TLSv1.2 TLSv1.3;
+#
+#     client_max_body_size 2g;
+#     proxy_http_version 1.1;
+#     proxy_set_header Host $host;
+#     proxy_set_header X-Real-IP $remote_addr;
+#     proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+#     proxy_set_header X-Forwarded-Proto $scheme;
+#     proxy_set_header X-Forwarded-Host $host;
+#     proxy_set_header Upgrade $http_upgrade;
+#     proxy_set_header Connection $connection_upgrade;
+#     proxy_buffering off;
+#     proxy_request_buffering off;
+#     proxy_read_timeout 3600s;
+#     proxy_send_timeout 3600s;
+#
+#     location = /__healthz {
+#         proxy_pass http://127.0.0.1:8099;
+#         proxy_http_version 1.1;
+#         proxy_set_header Host $host;
+#         proxy_set_header Connection "";
+#         access_log off;
+#     }
+#     location / { proxy_pass http://127.0.0.1:8099; }
+# }
+#
+# ---------------------------------------------------------------------------
+# If you later switch *.gw.example.com to orange cloud (proxied), Universal SSL
+# still does NOT cover two-level names like portainer.gw.example.com. You would
+# need Advanced Certificate Manager, and only then enable Cloudflare real IP:
+#
+#   # update the ranges from https://www.cloudflare.com/ips/
+#   set_real_ip_from 173.245.48.0/20;
+#   # ... all current Cloudflare IPv4/IPv6 ranges ...
+#   real_ip_header CF-Connecting-IP;
+#   real_ip_recursive on;
+#
+# Not needed for the final grey-cloud deployment. Also note that orange cloud
+# imposes upload limits, SSE/long-connection timeouts, and hides the origin IP
+# (while grey cloud exposes it; see the firewall/fail2ban notes in README.md).
+# ---------------------------------------------------------------------------

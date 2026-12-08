@@ -1,0 +1,78 @@
+[Unit]
+Description=meowgate authenticated reverse proxy gateway
+Documentation=file:/usr/local/share/doc/meowgate/README.md
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=meowgate
+Group=meowgate
+WorkingDirectory=/etc/meowgate
+Environment=PYTHONUNBUFFERED=1
+Environment=PYTHONDONTWRITEBYTECODE=1
+ExecStart=/usr/local/bin/meowgate serve -config /etc/meowgate/meowgate.json
+# SIGHUP re-reads the config and swaps the routing table atomically; a broken
+# config keeps the previous one and only logs an error.
+ExecReload=/bin/kill -HUP $MAINPID
+# /run is read-only under ProtectSystem=strict. This gives the service its own
+# writable runtime dir for pid_file=/run/meowgate/meowgate.pid (the default
+# /run/meowgate.pid is root-owned: writing it only logs a warning).
+RuntimeDirectory=meowgate
+RuntimeDirectoryMode=0750
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=meowgate
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=15
+KillSignal=SIGTERM
+LimitNOFILE=65536
+UMask=0077
+
+# Hardening. The service only needs to read its config, open TCP sockets, and
+# (1.2+) rewrite /etc/meowgate/meowgate.json when a panel is added/removed from
+# the web console.
+NoNewPrivileges=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectSystem=strict
+# ProtectSystem=strict remounts the whole filesystem read-only for this unit,
+# /etc included.  The web console writes the config atomically (temp file in the
+# same directory + os.replace) and keeps a <config>.bak next to it, so the unit
+# must hand back exactly this directory.  Without this line every web write
+# fails with "配置文件不可写" (the console greys out the add button); the CLI
+# (`sudo meowgate targets add ...`) keeps working because it runs as root.
+ReadWritePaths=/etc/meowgate
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectKernelLogs=true
+ProtectControlGroups=true
+ProtectClock=true
+ProtectHostname=true
+RestrictSUIDSGID=true
+RestrictRealtime=true
+LockPersonality=true
+RemoveIPC=true
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+CapabilityBoundingSet=
+AmbientCapabilities=
+SystemCallArchitectures=native
+
+# Do NOT add ProtectProc=invisible here: it would make the separate
+# `meowgate scan` command unable to read /proc/net/tcp{,6} and /proc/*/fd.
+# `serve` writes its pid file (RuntimeDirectory above) and, since 1.2, the
+# config file through the web console (ReadWritePaths above).  ProtectSystem=strict
+# is intentional everywhere else.  Everything except that directory is still
+# read-only to the daemon: `meowgate init/passwd/totp` must be run manually as
+# root, and the config file itself should be owned by the service user so the
+# web console can replace it:
+#     sudo chown meowgate:meowgate /etc/meowgate/meowgate.json
+#     sudo chmod 0600 /etc/meowgate/meowgate.json
+#     sudo chown meowgate:meowgate /etc/meowgate
+# Audit/login lines go to the journal; a fail2ban jail can use
+# `backend = systemd` + `journalmatch = _SYSTEMD_UNIT=meowgate.service`.
+
+[Install]
+WantedBy=multi-user.target
